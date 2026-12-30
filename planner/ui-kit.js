@@ -62,5 +62,62 @@
     });
   });
 
-  G.PlannerUI = { h, fit, rowDel, adder, menu };
+  // Tiny safe Markdown: headings, bullet/numbered lists, checkboxes, **bold**, `code`, paragraphs.
+  // Builds DOM nodes (never innerHTML). Returns a DocumentFragment.
+  function inline(text) {
+    const out = document.createDocumentFragment();
+    const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    let last = 0,
+      m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.append(text.slice(last, m.index));
+      const tok = m[0];
+      if (tok.slice(0, 2) === '**') out.append(h('strong', null, tok.slice(2, -2)));
+      else out.append(h('code', null, tok.slice(1, -1)));
+      last = m.index + tok.length;
+    }
+    if (last < text.length) out.append(text.slice(last));
+    return out;
+  }
+  function md(text) {
+    const frag = document.createDocumentFragment();
+    const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    let list = null;
+    const endList = () => { if (list) { frag.append(list); list = null; } };
+    lines.forEach((raw) => {
+      const line = raw.trimEnd();
+      const t = line.trim();
+      if (!t) return endList();
+      const hm = /^(#{1,3})\s+(.*)$/.exec(t);
+      if (hm) {
+        endList();
+        frag.append(h('h' + (Math.min(3, hm[1].length) + 2), { class: 'md-h' }, inline(hm[2])));
+        return;
+      }
+      const cm = /^[-*]\s+\[([ xX])\]\s+(.*)$/.exec(t);
+      if (cm) {
+        if (!list || list.tagName !== 'UL') { endList(); list = h('ul', { class: 'md-list check' }); }
+        list.append(h('li', { class: cm[1].toLowerCase() === 'x' ? 'done' : '' }, h('span', { class: 'md-cb', 'aria-hidden': 'true' }, cm[1].toLowerCase() === 'x' ? '☑' : '☐'), inline(cm[2])));
+        return;
+      }
+      const bm = /^[-*+]\s+(.*)$/.exec(t);
+      if (bm) {
+        if (!list || list.tagName !== 'UL') { endList(); list = h('ul', { class: 'md-list' }); }
+        list.append(h('li', null, inline(bm[1])));
+        return;
+      }
+      const nm = /^\d+[.)]\s+(.*)$/.exec(t);
+      if (nm) {
+        if (!list || list.tagName !== 'OL') { endList(); list = h('ol', { class: 'md-list' }); }
+        list.append(h('li', null, inline(nm[1])));
+        return;
+      }
+      endList();
+      frag.append(h('p', null, inline(t)));
+    });
+    endList();
+    return frag;
+  }
+
+  G.PlannerUI = { h, fit, rowDel, adder, menu, md };
 })(window);

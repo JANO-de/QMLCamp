@@ -18,7 +18,10 @@
     editing: false, // every load, category switch and card switch starts in reading mode
     snap: true,
     selected: null,
+    multi: [], // selected card ids (primary = selected)
     selectedEdge: null,
+    searchQ: '',
+    searchAt: 0,
     newColor: 'lav',
     mode: 'canvas', // 'canvas' | 'list'
     listId: null,
@@ -66,6 +69,8 @@
         st.current = c.id;
       }
       if (app.selected && !app.card(app.selected)) app.selected = null;
+      app.multi = (app.multi || []).filter((id) => app.card(id));
+      if (!app.selected || !app.multi.length) app.multi = app.selected ? [app.selected] : [];
       if (app.mode === 'list' && !app.card(app.listId)) app.mode = 'canvas';
       St.save(app.store);
       showNotice();
@@ -101,6 +106,10 @@
 
   function render(focusId) {
     if (app.selectedEdge && !app.cat().edges.some((e) => e.id === app.selectedEdge)) app.selectedEdge = null;
+    app.multi = (app.multi || []).filter((id) => app.card(id));
+    if (app.selected && !app.card(app.selected)) app.selected = null;
+    if (!app.selected) app.multi = [];
+    else if (app.multi.indexOf(app.selected) < 0) app.multi = [app.selected];
     const keep = app.mode === 'list' ? els.view.scrollTop : 0;
     els.view.textContent = '';
     els.view.classList.toggle('scroll', app.mode === 'list');
@@ -163,6 +172,7 @@
     if (id === app.store.current && app.mode === 'canvas') return;
     app.store.current = id;
     app.selected = null;
+    app.multi = [];
     app.selectedEdge = null;
     app.editing = false;
     app.mode = 'canvas';
@@ -179,6 +189,7 @@
       app.store.categories.push(c);
       app.store.current = c.id;
       app.selected = null;
+      app.multi = [];
       app.editing = false;
       app.mode = 'canvas';
       app.save(true);
@@ -214,6 +225,7 @@
     app.store.categories.push(n);
     app.store.current = n.id;
     app.selected = null;
+    app.multi = [];
     app.editing = false;
     app.mode = 'canvas';
     app.save(true);
@@ -226,6 +238,7 @@
     if (!app.store.categories.length) app.store.categories.push(M.newCategory('Plans'));
     app.store.current = app.store.categories[0].id;
     app.selected = null;
+    app.multi = [];
     app.editing = false;
     app.mode = 'canvas';
     app.save(true);
@@ -258,6 +271,51 @@
     const f = document.getElementById('ct-' + c.id);
     if (f) f.select();
   };
+  app.addWidget = (type) => {
+    const cat = app.cat(),
+      mod = R.get(type);
+    if (!mod || app.mode !== 'canvas') return;
+    if (cat.cards.length >= M.LIMITS.cards) return toast('This category is full.');
+    const p = app.canvas ? app.canvas.centerWorld() : { x: 0, y: 0 };
+    const w = mod.size && mod.size.w ? mod.size.w : 320;
+    app.checkpoint();
+    const c = M.newCard({
+      id: U.uid(), kind: 'widget', title: mod.name, x: Math.round(p.x - w / 2), y: Math.round(p.y - 60),
+      w: w, h: null, z: topZ() + 1, color: 'butter',
+      widget: { type: type, data: R.sanitize(type, mod.defaults(), false) },
+    });
+    cat.cards.push(c);
+    app.save(true);
+    app.canvas.renderCard(c.id);
+    app.canvas.select(c.id);
+  };
+  app.addFrame = () => {
+    const cat = app.cat();
+    if (app.mode !== 'canvas') return;
+    if (cat.cards.length >= M.LIMITS.cards) return toast('This category is full.');
+    const p = app.canvas ? app.canvas.centerWorld() : { x: 0, y: 0 };
+    app.checkpoint();
+    const c = M.newCard({ id: U.uid(), kind: 'frame', title: 'Group', x: Math.round(p.x - 250), y: Math.round(p.y - 160), w: 500, h: 340, z: 0, color: 'sage' });
+    cat.cards.push(c);
+    app.save(true);
+    app.canvas.renderAll();
+    app.canvas.select(c.id);
+    app.canvas.renderCard(c.id, 'ct-' + c.id);
+    const f = document.getElementById('ct-' + c.id);
+    if (f) f.select();
+  };
+  app.deleteCards = (ids) => {
+    ids = (ids || []).filter((id) => app.card(id));
+    if (!ids.length) return;
+    if (ids.length === 1) return app.deleteCard(ids[0]);
+    app.undoable(ids.length + ' cards deleted', () => {
+      const cat = app.cat();
+      cat.cards = cat.cards.filter((k) => ids.indexOf(k.id) < 0);
+      cat.edges = cat.edges.filter((e) => ids.indexOf(e.from.card) < 0 && ids.indexOf(e.to.card) < 0);
+      app.selected = null;
+      app.multi = [];
+    });
+  };
   app.duplicateCard = (id) => {
     const cat = app.cat(),
       c = app.card(id);
@@ -275,6 +333,30 @@
     app.canvas.renderCard(n.id);
     app.canvas.select(n.id);
   };
+  app.duplicateCards = (ids) => {
+    const cat = app.cat();
+    ids = (ids || []).filter((id) => app.card(id));
+    if (ids.length < 2 || cat.cards.length + ids.length > M.LIMITS.cards) return;
+    app.checkpoint();
+    const made = [];
+    ids.forEach((id) => {
+      const c = app.card(id);
+      if (!c) return;
+      const n = M.reid([c], []).cards[0];
+      if (n.kind === 'widget' && n.widget) n.widget.data = R.reset(n.widget.type, n.widget.data);
+      else n.blocks.forEach((b) => (b.data = R.reset(b.type, b.data)));
+      n.title = (c.title + ' (copy)').slice(0, 80);
+      n.x = c.x + 30;
+      n.y = c.y + 30;
+      n.z = c.kind === 'frame' ? 0 : topZ() + 1;
+      cat.cards.push(n);
+      made.push(n.id);
+    });
+    app.selected = made[made.length - 1] || null;
+    app.multi = made;
+    app.save(true);
+    render();
+  };
   app.deleteCard = (id) => {
     const cat = app.cat(),
       c = app.card(id);
@@ -283,6 +365,7 @@
       cat.cards = cat.cards.filter((k) => k.id !== id);
       cat.edges = cat.edges.filter((e) => e.from.card !== id && e.to.card !== id);
       if (app.selected === id) app.selected = null;
+      app.multi = app.multi.filter((k) => k !== id);
     }, id);
   };
   // ---- links (card-level edges)
@@ -377,13 +460,25 @@
   function renderTool() {
     const ed = app.editing,
       list = app.mode === 'list',
-      tpls = G.PLANNER_TEMPLATES || [];
+      tpls = G.PLANNER_TEMPLATES || [],
+      multi = app.multi || [];
     const file = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: importFile });
     const t = [];
     t.push(btn(ed ? 'Done editing' : 'Edit', () => app.setEditing(!ed), { main: ed, pressed: ed }));
     if (!ed) t.push(btn('\u25b6 Next up', jumpNext, { main: true }));
-    if (ed && !list) t.push(btn('+ Card', () => app.addCard()));
-    if (ed && !list && app.selected && app.card(app.selected)) {
+    if (ed && !list) {
+      t.push(btn('+ Card', () => app.addCard()));
+      const widgets = R.list('widget');
+      if (widgets.length)
+        t.push(G.PlannerUI.menu('+ Widget', widgets.map((m) => ({ text: (m.icon || '\u25a1') + ' ' + m.name, fn: () => app.addWidget(m.id) })), 'addw'));
+      t.push(btn('+ Frame', app.addFrame, { title: 'Add a group frame' }));
+    }
+    if (ed && !list && multi.length > 1) {
+      t.push(h('span', { class: 'multiinfo', role: 'status' }, multi.length + ' selected'));
+      t.push(btn('Duplicate', () => app.duplicateCards(multi.slice())));
+      t.push(btn('Delete', () => app.deleteCards(multi.slice()), { title: 'Delete selected cards' }));
+    }
+    if (ed && !list && app.selected && app.card(app.selected) && multi.length <= 1) {
       const others = app.cat().cards.filter((k) => k.id !== app.selected);
       if (others.length) t.push(G.PlannerUI.menu('Link to\u2026', others.map((k) => ({ text: k.title || 'Untitled', fn: () => app.addEdge(app.selected, 'auto', k.id) }))));
     }
@@ -394,16 +489,45 @@
     if (!list) {
       t.push(btn('Fit', () => app.canvas.fitAll(), { title: 'Fit all cards' }), btn('100%', () => app.canvas.resetZoom(), { title: 'Reset zoom' }));
       if (ed) t.push(btn('Snap', () => { app.snap = !app.snap; renderTool(); }, { pressed: app.snap, title: 'Snap to grid' }));
+      const q = h('input', {
+        class: 'q', type: 'search', placeholder: 'Find\u2026', 'aria-label': 'Find card or block', value: app.searchQ || '',
+        onkeydown: (e) => { if (e.key === 'Enter') { app.searchQ = e.target.value; app.searchAt = 0; findNext(e.target.value); } },
+      });
+      t.push(q);
     }
     if (ed) t.push(btn('\u21b6', app.undo, { label: 'Undo', title: 'Undo (Ctrl+Z)' }), btn('\u21b7', app.redo, { label: 'Redo', title: 'Redo (Ctrl+Shift+Z)' }));
     t.push(G.PlannerUI.menu('Export', [
       { text: 'This card (.json)', fn: () => exportCard('json') },
       { text: 'This card as Markdown (.md)', fn: () => exportCard('md') },
       { text: 'This category (.json)', fn: () => exportJson([app.cat()], slug(app.cat().name) + '.category.json') },
+      { text: 'This category (.canvas)', fn: exportCanvas },
       { text: 'Everything (.json)', fn: () => exportJson(app.store.categories, 'qmlcamp-planner.json') },
     ]), btn('Import', () => file.click()), file);
+    const used = St.usage(), kb = Math.round(used / 1024);
+    t.push(h('span', {
+      class: 'usage' + (used > 4.5e6 ? ' warn' : used > 2e6 ? ' note' : ''),
+      title: 'Planner data stored in this browser (localStorage limit is about 5 MB)',
+    }, 'Storage: ' + kb + ' KB / 5 MB'));
     els.tool.textContent = '';
     els.tool.append(...t);
+  }
+
+  // Search: cycles cards whose title, blocks or widget content match (Enter).
+  function findNext(q) {
+    q = (q || '').trim().toLowerCase();
+    if (!q || !app.canvas) return;
+    const textOf = (c) => {
+      if (c.kind === 'widget' && c.widget) return (c.title || '') + ' ' + R.toMarkdown(c.widget.type, c.widget.data || {});
+      return (c.title || '') + ' ' + c.blocks.map((b) => (b.title || '') + ' ' + (b.label || '') + ' ' + R.toMarkdown(b.type, b.data || {})).join(' ');
+    };
+    const hit = app.cat().cards.filter((c) => textOf(c).toLowerCase().indexOf(q) >= 0);
+    if (!hit.length) return toast('No matches.');
+    const c = hit[(app.searchAt || 0) % hit.length];
+    app.searchAt = ((app.searchAt || 0) + 1) % hit.length;
+    app.canvas.select(c.id);
+    app.canvas.centerOn(c.id, 1);
+    app.canvas.flashCard(c.id);
+    toast(hit.length + (hit.length === 1 ? ' match.' : ' matches.'));
   }
 
   // ---- export / import
@@ -421,6 +545,17 @@
     const data = { app: 'qmlcamp-planner', v: 2, exported: new Date().toISOString(), categories: JSON.parse(JSON.stringify(cats)) };
     download(name, JSON.stringify(data, null, 2), 'application/json');
     toast('Exported ' + cats.length + (cats.length === 1 ? ' category.' : ' categories.'));
+  }
+  function exportCanvas() {
+    const cat = app.cat(),
+      O = G.PlannerObsidian;
+    if (!O) return toast('Canvas export is not loaded.');
+    const data = O.toJSONCanvas(cat.cards, cat.edges, {
+      md: (card) => M.cardToMarkdown(card),
+      text: (card) => (card.widget ? R.toMarkdown(card.widget.type, card.widget.data || {}) : ''),
+    });
+    download(slug(cat.name) + '.canvas', JSON.stringify(data, null, 2), 'application/json');
+    toast('Exported ' + data.nodes.length + ' nodes as .canvas (lossy).');
   }
   function exportCard(kind) {
     const c = selectedPlan() || (app.selected && app.card(app.selected));
@@ -464,9 +599,13 @@
     const r = new FileReader();
     r.onload = () => {
       try {
-        const d = JSON.parse(r.result);
-        app.checkpoint();
+        let d = JSON.parse(r.result);
         let msg;
+        if (M.isObj(d) && Array.isArray(d.nodes) && G.PlannerObsidian) {
+          const cv = G.PlannerObsidian.fromJSONCanvas(d);
+          d = { app: 'json-canvas', v: 2, cards: cv.cards, edges: cv.edges };
+        }
+        app.checkpoint();
         if (M.isObj(d) && Array.isArray(d.categories)) {
           const room = M.LIMITS.categories - app.store.categories.length;
           const cats = d.categories.slice(0, Math.max(0, room)).map((c, i) => {

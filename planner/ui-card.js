@@ -1,8 +1,8 @@
-// PlannerCard: DOM for plan cards and their blocks (shared by the canvas and the list view).
+// PlannerCard: DOM for plan cards, widget cards, frames and their blocks (shared by canvas and list view).
 //   build(app, card)                      -> <article class="pc"> for the canvas
 //   blockEl(app, card, b, i, {timeline})  -> block (canvas row, or timeline <li> for the list view)
 //   tagBox(app, card)                     -> tag editor (edit mode)
-//   refresh(card, el)                     -> progress + done state after a change (el = card or list root)
+//   refresh(card, el)                     -> progress + done state after a change (el = card root)
 (function (G) {
   'use strict';
   if (G.PlannerCard) return;
@@ -12,15 +12,22 @@
     M = G.PlannerModel,
     U = R.util;
   const SVGNS = 'http://www.w3.org/2000/svg';
+  const ICONS = ['\ud83d\udcda', '\ud83d\udcd6', '\u270f\ufe0f', '\ud83c\udf93', '\ud83d\udcbb', '\ud83e\uddea', '\ud83e\uddee', '\ud83d\udcd0', '\ud83c\udfa8', '\ud83c\udfb5', '\ud83c\udfc3', '\ud83c\udf4e', '\u2708\ufe0f', '\ud83c\udfe0', '\ud83d\udcbc', '\ud83d\udca1', '\ud83c\udfaf', '\u2b50', '\u2764\ufe0f', '\ud83d\udd27', '\ud83c\udf31', '\ud83d\uddd3\ufe0f', '\ud83d\udcac', '\ud83e\udde0'];
 
   function stats(card) {
     let total = 0,
       done = 0;
-    card.blocks.forEach((b) => {
-      const s = R.stats(b.type, b.data);
-      total += s.total;
-      done += s.done;
-    });
+    if (card.kind === 'widget' && card.widget) {
+      const s = R.stats(card.widget.type, card.widget.data || {});
+      total = s.total;
+      done = s.done;
+    } else {
+      card.blocks.forEach((b) => {
+        const s = R.stats(b.type, b.data);
+        total += s.total;
+        done += s.done;
+      });
+    }
     return { total, done, pct: total ? Math.round((done / total) * 100) : 0 };
   }
   function tagMap(card) {
@@ -239,16 +246,92 @@
         }, '+ ' + m.name)));
   }
 
-  // Canvas card = cover only (title, progress, tags, next up, key dates). The full plan opens in the list view.
+  // Live API for widget cards (card.widget.data), same shape as the block api.
+  function widgetApi(app, card, renderBody) {
+    const w = card.widget,
+      d = w.data,
+      key = (k) => k + ':w-' + card.id;
+    const changed = () => {
+      app.save();
+      app.refreshCard(card.id);
+    };
+    const api = {
+      mode: app.editing ? 'edit' : 'view',
+      block: null,
+      widget: w,
+      card: card,
+      util: U,
+      get: () => d,
+      set: (p) => api.act(() => Object.assign(d, p)),
+      edit: (k, fn) => {
+        app.checkpoint(key(k));
+        fn();
+        changed();
+      },
+      act: (fn) => {
+        app.checkpoint();
+        fn();
+        changed();
+      },
+      undoable: (msg, fn) => {
+        app.checkpoint();
+        fn();
+        app.save(true);
+        renderBody();
+        app.refreshCard(card.id);
+        app.toast(msg, { label: 'Undo', onClick: () => app.undo() });
+      },
+      rerender: (focusId) => {
+        renderBody();
+        app.refreshCard(card.id);
+        const f = focusId && document.getElementById(focusId);
+        if (f) f.focus();
+      },
+      toast: (m, o) => app.toast(m, o),
+    };
+    return api;
+  }
+
+  function frameCard(app, card, ed) {
+    const root = h('article', {
+      class: 'pc k-frame k-' + card.kind + (app.selected === card.id ? ' sel' : ''),
+      'data-id': card.id, 'data-c': card.color, tabindex: 0, 'aria-label': 'Group ' + (card.title || ''),
+    });
+    const act = (fn) => () => { app.checkpoint(); fn(); app.save(true); app.renderCard(card.id); };
+    const head = h('header', { class: 'chead' },
+      ed ? h('span', { class: 'grip', title: 'Drag to move', 'aria-hidden': 'true' }, '\u283f') : null,
+      ed
+        ? h('input', {
+            id: 'ct-' + card.id, class: 'ctitle-in', value: card.title, maxlength: 80, 'aria-label': 'Group title', placeholder: 'Group',
+            oninput: (e) => { app.checkpoint('ct:' + card.id); card.title = e.target.value; app.save(); },
+          })
+        : h('h2', { class: 'ctitle' }, card.title || 'Group'),
+      ed
+        ? h('button', {
+            class: 'ic', type: 'button', title: 'Change colour', 'aria-label': 'Change group colour',
+            onclick: act(() => (card.color = M.COLORS[(M.COLORS.indexOf(card.color) + 1) % M.COLORS.length])),
+          }, '\u25d0')
+        : null,
+      ed ? h('button', { class: 'ic', type: 'button', title: 'Delete group', 'aria-label': 'Delete group', onclick: () => app.deleteCard(card.id) }, '\u00d7') : null);
+    root.append(head);
+    if (ed) {
+      root.append(h('div', { class: 'rz', title: 'Resize group', 'aria-hidden': 'true' }));
+      ['top', 'right', 'bottom', 'left'].forEach((s) =>
+        root.append(h('span', { class: 'port p-' + s, 'data-side': s, title: 'Drag to connect', 'aria-hidden': 'true' })));
+    }
+    return root;
+  }
+
+  // Canvas card: plan cover, widget body or group frame.
   function build(app, card) {
-    const ed = app.editing,
-      R_ = R;
+    const ed = app.editing;
+    if (card.kind === 'frame') return frameCard(app, card, ed);
     const root = h('article', {
       class: 'pc k-' + card.kind + (app.selected === card.id ? ' sel' : ''),
       'data-id': card.id, 'data-c': card.color, tabindex: 0, 'aria-label': card.title || 'Card',
     });
-    const st = stats(card);
     const act = (fn) => () => { app.checkpoint(); fn(); app.save(true); app.renderCard(card.id); };
+    const st = stats(card);
     const head = h('header', { class: 'chead' },
       ed ? h('span', { class: 'grip', title: 'Drag to move', 'aria-hidden': 'true' }, '\u283f') : null,
       ed
@@ -268,34 +351,69 @@
           ]
         : null);
     const meter = h('div', { class: 'cmeter', hidden: !st.total }, h('i', { style: 'width:' + st.pct + '%' }));
-    const body = h('div', { class: 'cbody cover' });
-    const ICONS = ['\ud83d\udcda', '\ud83d\udcd6', '\u270f\ufe0f', '\ud83c\udf93', '\ud83d\udcbb', '\ud83e\uddea', '\ud83e\uddee', '\ud83d\udcd0', '\ud83c\udfa8', '\ud83c\udfb5', '\ud83c\udfc3', '\ud83c\udf4e', '\u2708\ufe0f', '\ud83c\udfe0', '\ud83d\udcbc', '\ud83d\udca1', '\ud83c\udfaf', '\u2b50', '\u2764\ufe0f', '\ud83d\udd27', '\ud83c\udf31', '\ud83d\uddd3\ufe0f', '\ud83d\udcac', '\ud83e\udde0'];
+    const body = h('div', { class: 'cbody' + (card.kind === 'widget' ? ' wbody' : ' cover') });
+
     const setIcon = (v) => { app.checkpoint(); card.icon = v; app.save(true); app.renderCard(card.id); };
     const shown = card.icon || '\u25c8';
-    body.append(ed
+    const iconEl = ed
       ? h('details', { class: 'menu iconpick' },
           h('summary', { class: 'cicon edit', title: 'Change icon', 'aria-label': 'Change card icon' }, shown),
           h('div', { class: 'pop icons' },
             ICONS.map((i) => h('button', { type: 'button', class: 'btn', onclick: () => setIcon(i) }, i)),
             h('button', { type: 'button', class: 'btn wide', onclick: () => G.QmlUI.prompt('Icon (an emoji or up to 2 characters)', card.icon || '', { ok: 'Set' }).then((v) => { if (v !== null) setIcon(v.trim().slice(0, 8)); }) }, 'Custom\u2026'),
             h('button', { type: 'button', class: 'btn wide', onclick: () => setIcon('') }, 'Default')))
-      : h('div', { class: 'cicon', role: 'img', 'aria-label': 'Card icon' }, shown));
+      : h('div', { class: 'cicon', role: 'img', 'aria-label': 'Card icon' }, shown);
+
+    root.append(head, meter, body);
+
+    if (card.kind === 'widget') {
+      body.append(iconEl);
+      const w = card.widget,
+        mod = w && R.get(w.type);
+      const wbody = h('div', { class: 'wcontent' });
+      body.append(wbody);
+      const renderWidget = () => {
+        wbody.textContent = '';
+        if (!w || !mod) {
+          wbody.append(h('p', { class: 'hint' }, 'Module \u201c' + (w ? w.type : '?') + '\u201d is not loaded. Its data is kept.'));
+          return;
+        }
+        if (!mod.render) {
+          wbody.append(h('p', { class: 'hint' }, mod.name + ' has no editor yet.'));
+          return;
+        }
+        try {
+          mod.render(wbody, widgetApi(app, card, renderWidget));
+        } catch (e) {
+          wbody.append(h('p', { class: 'hint' }, 'This widget failed to render: ' + e.message));
+          if (typeof console !== 'undefined') console.error(e);
+        }
+      };
+      renderWidget();
+      if (ed) {
+        root.append(h('div', { class: 'rz', title: 'Resize width', 'aria-hidden': 'true' }));
+        ['top', 'right', 'bottom', 'left'].forEach((s) =>
+          root.append(h('span', { class: 'port p-' + s, 'data-side': s, title: 'Drag to connect', 'aria-hidden': 'true' })));
+      }
+      return root;
+    }
+
+    body.append(iconEl);
     if (card.kind !== 'plan') {
       body.append(h('p', { class: 'hint' }, 'This card type is not available yet. Its data is kept.'));
     } else {
       if (card.tags.length)
         body.append(h('div', { class: 'chips ro' }, card.tags.map((t) => h('span', { class: 'chip', 'data-c': t.color }, t.name))));
-      const next = card.blocks.filter((b) => R_.nextUp(b.type, b.data))[0];
+      const next = card.blocks.filter((b) => R.nextUp(b.type, b.data))[0];
       const keys = card.blocks.filter((b) => b.exam);
       body.append(h('p', { class: 'cstat' },
         card.blocks.length + (card.blocks.length === 1 ? ' block' : ' blocks') +
           (st.total ? ' \u00b7 ' + st.done + ' of ' + st.total + ' tasks (' + st.pct + ' %)' : '')));
-      if (next) body.append(h('p', { class: 'cnext' }, '\u25b6 ', (next.label ? next.label + ' \u00b7 ' : '') + (next.title || (R_.get(next.type) || { name: next.type }).name)));
+      if (next) body.append(h('p', { class: 'cnext' }, '\u25b6 ', (next.label ? next.label + ' \u00b7 ' : '') + (next.title || (R.get(next.type) || { name: next.type }).name)));
       keys.slice(0, 3).forEach((b) =>
         body.append(h('p', { class: 'ckey' }, '\u2691 ', (b.label ? b.label + ' \u00b7 ' : '') + (b.title || 'Key date'))));
       body.append(h('button', { class: 'btn sm open', type: 'button', onclick: () => app.openList(card.id) }, 'Open plan'));
     }
-    root.append(head, meter, body);
     if (ed) {
       root.append(h('div', { class: 'rz', title: 'Resize width', 'aria-hidden': 'true' }));
       ['top', 'right', 'bottom', 'left'].forEach((s) =>
@@ -308,16 +426,18 @@
   function refresh(card, el) {
     if (!card || !el) return;
     const st = stats(card);
-        const m = el.querySelector('.cmeter');
+    const m = el.querySelector('.cmeter');
     if (m) {
       m.hidden = !st.total;
-      m.firstChild.style.width = st.pct + '%';
+      if (m.firstChild) m.firstChild.style.width = st.pct + '%';
     }
     const pb = el.querySelector('.prog b');
     if (pb) {
       pb.textContent = st.pct + ' %';
-      el.querySelector('.prog span').textContent = st.done + ' of ' + st.total + ' tasks';
-      el.querySelector('.prog .meter i').style.width = st.pct + '%';
+      const sp = el.querySelector('.prog span');
+      if (sp) sp.textContent = st.done + ' of ' + st.total + ' tasks';
+      const mi = el.querySelector('.prog .meter i');
+      if (mi) mi.style.width = st.pct + '%';
     }
     card.blocks.forEach((b) => {
       const be = el.querySelector('[data-b="' + b.id + '"]');

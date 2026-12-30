@@ -80,9 +80,18 @@ window.PlannerSelfTest = function (report) {
   };
 
   // ---------------------------------------------------------------- registry
-  test('registry: six builtins registered', () => {
-    eq(R.list().map((m) => m.id).sort(), ['links', 'list', 'milestone', 'note', 'tasks', 'time']);
-    ok(R.list().every((m) => R.isBuiltin(m.id)));
+  test('registry: builtin modules registered', () => {
+    // Update when a module file is added to planner/index.html.
+    const want = [
+      'calendar', 'card-link', 'code', 'counter', 'date-countdown', 'divider', 'drawing',
+      'embed-progress', 'file-ref', 'flashcards', 'gantt', 'goal', 'habit-row', 'habit-tracker',
+      'heading', 'image', 'inspiration', 'kanban', 'links', 'list', 'markdown-note', 'milestone',
+      'mind-map', 'note', 'progress', 'quote', 'rating', 'sheet', 'sticky-note', 'table', 'tasks',
+      'text', 'time', 'timer', 'todo', 'weekly-planner',
+    ];
+    const got = R.list().map((m) => m.id).filter((id) => R.isBuiltin(id)).sort();
+    eq(got, want);
+    ok(R.list('widget').length >= 17, 'widget modules');
   });
   test('registry: builtin ids reserved, bad definitions rejected', () => {
     const n = R.errors.length;
@@ -117,12 +126,12 @@ window.PlannerSelfTest = function (report) {
   });
   test('sanitize: unknown module keeps its data untouched (missing-module placeholder)', () => {
     const data = { columns: [{ id: 'c', items: [1, 2, { id: 'z' }] }], n: 5 };
-    const b = M.cleanBlock({ type: 'kanban', title: 'K', data: data, junk: 1 }, {}, true);
-    eq(b.type, 'kanban');
+    const b = M.cleanBlock({ type: 'no-such-module', title: 'K', data: data, junk: 1 }, {}, true);
+    eq(b.type, 'no-such-module');
     eq(b.data, data);
     ok(b.data !== data, 'must be a copy');
-    const k = M.cleanCard({ kind: 'widget', widget: { type: 'kanban', data: data } }, true, (x) => x || 'id1');
-    eq(k.widget, { type: 'kanban', data: data });
+    const k = M.cleanCard({ kind: 'widget', widget: { type: 'no-such-widget', data: data } }, true, (x) => x || 'id1');
+    eq(k.widget, { type: 'no-such-widget', data: data });
   });
   test('sanitize: invalid block type falls back to tasks; tags filtered by card tags', () => {
     const c = M.cleanCard({ id: 'k', tags: [{ id: 't1', name: 'A' }], blocks: [{ type: 'Bad Type!', tags: ['t1', 'nope'] }] }, false, (x) => x);

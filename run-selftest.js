@@ -1,5 +1,15 @@
 // node run-selftest.js   (from the repo root)
-const fs=require('fs'),vm=require('vm');global.window=global;
-['planner/core/registry.js','planner/modules/tasks.js','planner/modules/note.js','planner/modules/links.js','planner/modules/list.js','planner/modules/time.js','planner/modules/milestone.js','planner/modules/heading.js','planner/modules/markdown-note.js','planner/modules/date-countdown.js','planner/modules/progress.js','planner/modules/table.js','planner/modules/code.js','planner/modules/quote.js','planner/modules/image.js','planner/modules/rating.js','planner/modules/habit-row.js','planner/modules/card-link.js','planner/modules/divider.js','planner/modules/file-ref.js','planner/core/model.js','planner/core/migrate.js','planner/core/store.js','planner/core/history.js','planner/templates.js','planner/selftest.js'].forEach(f=>vm.runInThisContext(fs.readFileSync(f,'utf8'),{filename:f}));
-let p=0,f=0;PlannerSelfTest((n,ok,d)=>{ok?p++:f++;if(!ok)console.log('FAIL',n,'\n',d)});
-console.log(p+' passed, '+f+' failed');process.exit(f?1:0);
+// Loads the same order as planner/index.html: registry, every builtin module, then core + tests.
+const fs = require('fs'), vm = require('vm'), path = require('path');
+global.window = global;
+const run = (f) => vm.runInThisContext(fs.readFileSync(f, 'utf8'), { filename: f });
+const files = ['planner/core/registry.js']
+  .concat(fs.readdirSync('planner/modules').filter((f) => f.endsWith('.js') && f !== 'index.js' && !f.startsWith('_')).sort().map((f) => 'planner/modules/' + f))
+  .concat(['planner/core/model.js', 'planner/core/migrate.js', 'planner/core/store.js', 'planner/core/history.js', 'planner/templates.js'].filter((f) => fs.existsSync(f)))
+  .concat(fs.existsSync('planner/core/obsidian.js') ? ['planner/core/obsidian.js'] : [])
+  .concat(['planner/selftest.js']);
+files.forEach(run);
+let p = 0, f = 0;
+PlannerSelfTest((n, ok, d) => { ok ? p++ : f++; if (!ok) console.log('FAIL', n, '\n', d); });
+console.log(p + ' passed, ' + f + ' failed');
+process.exit(f ? 1 : 0);

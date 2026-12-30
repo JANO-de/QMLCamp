@@ -37,9 +37,11 @@
     const gE = svgEl('g');
     svg.append(defs, gE);
     world.append(board, svg);
-    vp.append(world);
+    vp.append(world, mm);
     const els = {},
       ptrs = new Map();
+    const mm = h('div', { class: 'mm', 'aria-hidden': 'true', title: 'Minimap' }, h('div', { class: 'mm-in' }));
+    const mmIn = mm.firstChild;
     let g = null,
       bnd = null,
       tmp = null;
@@ -95,6 +97,38 @@
     function applyView() {
       clampView();
       world.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.zoom + ')';
+      updateMini();
+    }
+    function updateMini() {
+      const r = vp.getBoundingClientRect();
+      if (!r.width || !r.height || cat.cards.length > 150) {
+        mmIn.textContent = '';
+        return;
+      }
+      const vis = { x0: (0 - view.x) / view.zoom, y0: (0 - view.y) / view.zoom, x1: (r.width - view.x) / view.zoom, y1: (r.height - view.y) / view.zoom };
+      const b = bounds();
+      const x0 = Math.min(b.x0, vis.x0), y0 = Math.min(b.y0, vis.y0), x1 = Math.max(b.x1, vis.x1), y1 = Math.max(b.y1, vis.y1);
+      const W = mm.clientWidth || 150, H = mm.clientHeight || 100;
+      const k = Math.min(W / (x1 - x0), H / (y1 - y0));
+      const ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2;
+      const px = (x) => Math.round(ox + (x - x0) * k), py = (y) => Math.round(oy + (y - y0) * k);
+      mmIn.textContent = '';
+      cat.cards.forEach((c) => {
+        const d = document.createElement('i');
+        d.className = 'mm-c' + (app.selected === c.id ? ' on' : '');
+        d.style.left = px(c.x) + 'px';
+        d.style.top = py(c.y) + 'px';
+        d.style.width = Math.max(2, Math.round(c.w * k)) + 'px';
+        d.style.height = Math.max(2, Math.round((height(c.id) || 160) * k)) + 'px';
+        mmIn.append(d);
+      });
+      const v = document.createElement('b');
+      v.className = 'mm-v';
+      v.style.left = px(vis.x0) + 'px';
+      v.style.top = py(vis.y0) + 'px';
+      v.style.width = Math.max(4, Math.round((vis.x1 - vis.x0) * k)) + 'px';
+      v.style.height = Math.max(4, Math.round((vis.y1 - vis.y0) * k)) + 'px';
+      mmIn.append(v);
     }
     function dirty() {
       bnd = null;
@@ -110,6 +144,7 @@
       svg.style.height = b.y1 - b.y0 + 'px';
       gE.setAttribute('transform', 'translate(' + -b.x0 + ' ' + -b.y0 + ')');
       drawEdges();
+      updateMini();
     }
 
     // ---- links
@@ -174,6 +209,7 @@
       el.style.left = c.x + 'px';
       el.style.top = c.y + 'px';
       el.style.width = c.w + 'px';
+      if (c.h != null) el.style.height = c.h + 'px';
       el.style.zIndex = c.z + 1; // links layer is z 0
     }
     function add(c) {
@@ -209,23 +245,53 @@
       }
       dirty();
     }
-    function select(id, keepEdge) {
-      if (app.selected === id && (keepEdge || !app.selectedEdge)) return;
+    function paintSel() {
+      const on = {};
+      (app.multi || []).forEach((k) => (on[k] = 1));
+      Object.keys(els).forEach((k) => els[k].classList.toggle('sel', !!on[k]));
+    }
+    function select(id, keepEdge, additive) {
+      if (!id) {
+        app.selected = null;
+        app.multi = [];
+        if (!keepEdge) app.selectedEdge = null;
+        paintSel();
+        drawEdges();
+        app.selectionChanged();
+        return;
+      }
+      if (additive) {
+        const m = app.multi || [];
+        const at = m.indexOf(id);
+        if (at >= 0) m.splice(at, 1);
+        else m.push(id);
+        app.multi = m;
+        app.selected = m.length ? m[m.length - 1] : null;
+        if (keepEdge === undefined || !keepEdge) app.selectedEdge = null;
+        paintSel();
+        drawEdges();
+        app.selectionChanged();
+        return;
+      }
+      if (app.selected === id && app.multi && app.multi.length === 1 && (keepEdge || !app.selectedEdge)) return;
       app.selected = id;
+      app.multi = [id];
       if (!keepEdge) app.selectedEdge = null;
-      Object.keys(els).forEach((k) => els[k].classList.toggle('sel', k === id));
+      paintSel();
       drawEdges();
       app.selectionChanged();
     }
     function selectEdge(id) {
       app.selectedEdge = id;
       app.selected = null;
-      Object.keys(els).forEach((k) => els[k].classList.remove('sel'));
+      app.multi = [];
+      paintSel();
       drawEdges();
       vp.focus({ preventScroll: true });
       app.selectionChanged();
     }
     function bringFront(c) {
+      if (c.kind === 'frame') return;
       let top = 0,
         same = false;
       cat.cards.forEach((k) => {
@@ -256,10 +322,19 @@
       vp.classList.add('panning');
     };
     const startDrag = (e, c, el) => {
-      g = { type: 'drag', id: e.pointerId, c, el, sx: e.clientX, sy: e.clientY, cx: c.x, cy: c.y, moved: false };
+      const ids = app.multi && app.multi.indexOf(c.id) >= 0 ? app.multi.slice() : [c.id];
+      const cards = ids.map((id) => app.card(id)).filter(Boolean).map((k) => ({ c: k, x: k.x, y: k.y }));
+      if (c.kind === 'frame') {
+        const inside = (k) =>
+          k !== c && k.kind !== 'frame' &&
+          k.x + k.w / 2 >= c.x && k.x + k.w / 2 <= c.x + c.w &&
+          k.y + (height(k.id) || 160) / 2 >= c.y && k.y + (height(k.id) || 160) / 2 <= c.y + c.h;
+        cat.cards.forEach((k) => { if (inside(k) && !cards.some((x) => x.c === k)) cards.push({ c: k, x: k.x, y: k.y }); });
+      }
+      g = { type: 'drag', id: e.pointerId, c, el, cards, sx: e.clientX, sy: e.clientY, moved: false };
     };
     const startResize = (e, c, el) => {
-      g = { type: 'rz', id: e.pointerId, c, el, sx: e.clientX, sy: e.clientY, w: c.w, moved: false };
+      g = { type: 'rz', id: e.pointerId, c, el, sx: e.clientX, sy: e.clientY, w: c.w, h: c.h, moved: false };
       e.preventDefault();
     };
     const startLink = (e, c, side) => {
@@ -299,12 +374,14 @@
       const t = e.target,
         ce = cardEl(t),
         inter = t.closest('input,textarea,button,a,select,label,summary');
+      if (t.closest && t.closest('.mm')) return;
       const eg = t.closest && t.closest('.edge');
       if (eg) return selectEdge(eg.getAttribute('data-id'));
       if (ce) {
         const c = app.card(ce.dataset.id);
         if (!c) return;
-        select(c.id);
+        if (e.shiftKey || e.ctrlKey || e.metaKey) return select(c.id, false, true);
+        if (!(app.multi && app.multi.length > 1 && app.multi.indexOf(c.id) >= 0)) select(c.id);
         bringFront(c);
         if (t.closest('.port') && app.editing) startLink(e, c, t.closest('.port').dataset.side);
         else if (t.closest('.rz') && app.editing) startResize(e, c, ce);
@@ -334,13 +411,19 @@
         view.y = g.vy + dy;
         applyView();
       } else if (g.type === 'drag') {
-        g.c.x = snap(g.cx + dx / view.zoom);
-        g.c.y = snap(g.cy + dy / view.zoom);
-        g.el.style.left = g.c.x + 'px';
-        g.el.style.top = g.c.y + 'px';
+        g.cards.forEach((it) => {
+          it.c.x = snap(it.x + dx / view.zoom);
+          it.c.y = snap(it.y + dy / view.zoom);
+          const el = els[it.c.id];
+          if (el) {
+            el.style.left = it.c.x + 'px';
+            el.style.top = it.c.y + 'px';
+          }
+        });
         dirty();
       } else if (g.type === 'rz') {
         g.c.w = Math.max(MIN_W, snap(g.w + dx / view.zoom));
+        if (g.c.kind === 'frame' || g.c.h != null) g.c.h = Math.max(80, snap((g.h || height(g.c.id) || 200) + dy / view.zoom));
         place(g.el, g.c);
         dirty();
       } else if (g.type === 'link') {
@@ -386,6 +469,23 @@
         if (to) app.addEdge(gg.c.id, gg.side, to.dataset.id);
       } else if (gg.moved) app.save();
     };
+    const mmJump = (e) => {
+      const r = mm.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const b = bounds();
+      const vis = { x0: (0 - view.x) / view.zoom, y0: (0 - view.y) / view.zoom, x1: (vp.clientWidth - view.x) / view.zoom, y1: (vp.clientHeight - view.y) / view.zoom };
+      const x0 = Math.min(b.x0, vis.x0), y0 = Math.min(b.y0, vis.y0), x1 = Math.max(b.x1, vis.x1), y1 = Math.max(b.y1, vis.y1);
+      const W = mm.clientWidth || 150, H = mm.clientHeight || 100;
+      const k = Math.min(W / (x1 - x0), H / (y1 - y0));
+      const ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2;
+      const wx = x0 + (e.clientX - r.left - ox) / k, wy = y0 + (e.clientY - r.top - oy) / k;
+      view.x = vp.clientWidth / 2 - wx * view.zoom;
+      view.y = vp.clientHeight / 2 - wy * view.zoom;
+      applyView();
+      app.save();
+    };
+    mm.addEventListener('pointerdown', (e) => { e.stopPropagation(); mmJump(e); try { mm.setPointerCapture(e.pointerId); } catch (x) {} });
+    mm.addEventListener('pointermove', (e) => { if (e.buttons) mmJump(e); });
     vp.addEventListener('pointerup', end);
     vp.addEventListener('pointercancel', end);
     vp.addEventListener(
@@ -410,9 +510,15 @@
       }
     });
     vp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { select(null); return; }
       if (app.selectedEdge && e.target === vp && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault();
         if (app.editing) app.deleteEdge(app.selectedEdge);
+        return;
+      }
+      if (e.target === vp && app.multi && app.multi.length > 1 && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        if (app.editing) app.deleteCards(app.multi.slice());
         return;
       }
       const ce = cardEl(e.target);
@@ -433,11 +539,15 @@
           place(ce, c);
           dirty();
           app.save();
-        } else if (e.key === 'Delete') {
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
           e.preventDefault();
-          app.deleteCard(c.id);
+          if (app.multi && app.multi.length > 1) app.deleteCards(app.multi.slice());
+          else app.deleteCard(c.id);
         }
       }
+    });
+    vp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') select(null);
     });
 
     // ---- view helpers
