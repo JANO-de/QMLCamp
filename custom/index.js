@@ -18,5 +18,6 @@
 window.CUSTOM_COURSES = [
   { engine: 'qmlcamp', id: 'x-demo', file: 'custom/x-demo.js' },
   { engine: 'genlearn', id: 'x-demo-lang', file: 'custom/x-demo-lang.js' },
-  { engine: 'qmlcamp', id: 'x-qml-drills', file: 'custom/x-qml-drills.js' }
+  { engine: 'qmlcamp', id: 'x-qml-drills', file: 'custom/x-qml-drills.js' },
+  { engine: 'genlearn', id: 'x-de-plus', file: 'custom/x-de-plus.js' }
 ];
